@@ -1,9 +1,13 @@
-"""Hand gesture detection using MediaPipe."""
+"""Hand gesture detection using MediaPipe Tasks API."""
 
 import cv2
 import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 from enum import Enum
 from dataclasses import dataclass
+import urllib.request
+import os
 
 
 class Gesture(Enum):
@@ -23,27 +27,37 @@ class DetectionResult:
 
 
 class HandDetector:
-    """Detects hand gestures using MediaPipe."""
+    """Detects hand gestures using MediaPipe Tasks API."""
 
     # Landmark indices for fingertips and knuckles
     FINGER_TIPS = [4, 8, 12, 16, 20]  # thumb, index, middle, ring, pinky
     FINGER_PIPS = [2, 6, 10, 14, 18]  # pip joints (below tips)
 
-    def __init__(self, min_detection_confidence: float = 0.7, min_tracking_confidence: float = 0.5):
+    MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+    MODEL_PATH = "hand_landmarker.task"
+
+    def __init__(self, min_detection_confidence: float = 0.5, min_tracking_confidence: float = 0.5):
         """Initialize the hand detector.
 
         Args:
             min_detection_confidence: Minimum confidence for detection.
             min_tracking_confidence: Minimum confidence for tracking.
         """
-        self.mp_hands = mp.solutions.hands
-        self.mp_drawing = mp.solutions.drawing_utils
-        self.hands = self.mp_hands.Hands(
-            static_image_mode=False,
-            max_num_hands=1,
-            min_detection_confidence=min_detection_confidence,
+        # Download model if not exists
+        if not os.path.exists(self.MODEL_PATH):
+            print("Downloading hand landmarker model...")
+            urllib.request.urlretrieve(self.MODEL_URL, self.MODEL_PATH)
+            print("Model downloaded.")
+
+        # Create hand landmarker
+        base_options = python.BaseOptions(model_asset_path=self.MODEL_PATH)
+        options = vision.HandLandmarkerOptions(
+            base_options=base_options,
+            num_hands=1,
+            min_hand_detection_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
         )
+        self.detector = vision.HandLandmarker.create_from_options(options)
 
     def detect(self, frame) -> DetectionResult:
         """Detect hand gesture in a frame.
@@ -56,13 +70,15 @@ class HandDetector:
         """
         # Convert BGR to RGB for MediaPipe
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        results = self.hands.process(rgb_frame)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
-        if not results.multi_hand_landmarks:
+        results = self.detector.detect(mp_image)
+
+        if not results.hand_landmarks:
             return DetectionResult(gesture=Gesture.UNKNOWN, confidence=0.0)
 
-        hand_landmarks = results.multi_hand_landmarks[0]
-        landmarks = [(lm.x, lm.y, lm.z) for lm in hand_landmarks.landmark]
+        hand_landmarks = results.hand_landmarks[0]
+        landmarks = [(lm.x, lm.y, lm.z) for lm in hand_landmarks]
 
         gesture = self._classify_gesture(landmarks)
         confidence = self._calculate_confidence(landmarks, gesture)
@@ -108,8 +124,6 @@ class HandDetector:
         count = 0
 
         # Thumb: check x-axis (horizontal extension)
-        # For right hand: tip.x > pip.x means extended
-        # For left hand: tip.x < pip.x means extended
         thumb_tip = landmarks[4]
         thumb_ip = landmarks[3]
         thumb_mcp = landmarks[2]
@@ -124,7 +138,6 @@ class HandDetector:
                 count += 1
 
         # Other fingers: check y-axis (tip above pip means extended)
-        # Note: y increases downward in image coordinates
         for tip_idx, pip_idx in zip(self.FINGER_TIPS[1:], self.FINGER_PIPS[1:]):
             tip = landmarks[tip_idx]
             pip = landmarks[pip_idx]
@@ -142,13 +155,9 @@ class HandDetector:
         Returns:
             True if index and middle fingers are extended, others closed.
         """
-        # Index finger (tip 8, pip 6)
         index_extended = landmarks[8][1] < landmarks[6][1]
-        # Middle finger (tip 12, pip 10)
         middle_extended = landmarks[12][1] < landmarks[10][1]
-        # Ring finger (tip 16, pip 14)
         ring_extended = landmarks[16][1] < landmarks[14][1]
-        # Pinky (tip 20, pip 18)
         pinky_extended = landmarks[20][1] < landmarks[18][1]
 
         return index_extended and middle_extended and not ring_extended and not pinky_extended
@@ -166,7 +175,6 @@ class HandDetector:
         if gesture == Gesture.UNKNOWN:
             return 0.0
 
-        # Simple confidence based on gesture clarity
         fingers = self._count_fingers_extended(landmarks)
 
         if gesture == Gesture.ROCK and fingers == 0:
@@ -211,4 +219,4 @@ class HandDetector:
 
     def release(self) -> None:
         """Release resources."""
-        self.hands.close()
+        pass  # No explicit cleanup needed for Tasks API
